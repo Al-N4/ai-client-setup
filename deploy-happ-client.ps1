@@ -298,7 +298,7 @@ if (-not $SkipBrowserShortcut) {
             Write-Host "[WARN] Happ local port 10808/10809 not active yet; shortcut created for socks5://127.0.0.1:10808 (requires Happ connected)." -ForegroundColor Yellow
         }
 
-        $sc.Arguments  = "--user-data-dir=`"$profileDir`" --proxy-server=`"$proxyPort`" --host-resolver-rules=`"MAP * ~NOTFOUND , EXCLUDE 127.0.0.1`" --no-first-run `"https://chatgpt.com`""
+        $sc.Arguments  = "--user-data-dir=`"$profileDir`" --proxy-server=`"$proxyPort`" --proxy-bypass-list=`"localhost;127.0.0.1`" --host-resolver-rules=`"MAP * ~NOTFOUND , EXCLUDE 127.0.0.1 , EXCLUDE localhost`" --no-first-run `"https://chatgpt.com`""
         $sc.IconLocation = "$browserExe,0"
         $sc.Save()
         Write-Host "Created Desktop shortcut: $lnkPath ($proxyPort)" -ForegroundColor Green
