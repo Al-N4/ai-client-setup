@@ -1,0 +1,5 @@
+v2rayN/
+configs/
+deploy-client.ps1
+*.log
+*.bak*

@@ -1,0 +1,3 @@
+@echo off
+echo Removing KillSwitch_ChatGPT firewall rules and autostart entries...
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { Start-Process cmd -Verb RunAs -ArgumentList '/c \"%~f0\"'; exit }; Get-NetFirewallRule -DisplayName 'KillSwitch_ChatGPT*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule; schtasks.exe /Delete /TN 'v2rayN_ChatGPT_VPN' /F 2>$null; Remove-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'Happ' -ErrorAction SilentlyContinue; Write-Host 'Rollback complete.' -ForegroundColor Green; pause"
