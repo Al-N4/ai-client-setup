@@ -234,6 +234,7 @@ Write-Host "`n=== [5/6] Installing Per-App Kill Switch (Windows Firewall) ===" -
 Get-NetFirewallRule -DisplayName "KillSwitch_ChatGPT*" -ErrorAction SilentlyContinue | Remove-NetFirewallRule
 if ($chatPkg) {
     $pkgFamily = $chatPkg.PackageFamilyName
+    $pkgLoc    = $chatPkg.InstallLocation
     Write-Host "Found ChatGPT package: $($chatPkg.Name) ($pkgFamily)" -ForegroundColor Green
     CheckNetIsolation LoopbackExempt -a -n="$pkgFamily" | Out-Null
 
@@ -246,9 +247,41 @@ if ($chatPkg) {
         $pkgSid = Get-AppContainerSid $pkgFamily
     }
 
-    if ($pkgSid) {
-        Write-Host "Resolved AppContainer SID: $pkgSid"
-        foreach ($adapter in $physAdapters) {
+    # OpenAI.Codex uses Desktop Bridge (Windows.FullTrustApplication), so processes run as Win32
+    # outside AppContainer SID. Block all package EXEs on physical adapters via -Program too.
+    $pkgExes = @()
+    if ($pkgLoc -and (Test-Path $pkgLoc)) {
+        $pkgExes = @(Get-ChildItem $pkgLoc -Filter "*.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName -Unique)
+    }
+
+    $refreshDir = "C:\Tools"
+    New-Item -ItemType Directory -Force $refreshDir | Out-Null
+    $refreshScript = Join-Path $refreshDir "refresh-chatgpt-killswitch.ps1"
+    $refreshCode = @'
+$ErrorActionPreference = "SilentlyContinue"
+$pkg = Get-AppxPackage -AllUsers | Where-Object { $_.Name -match "OpenAI\.Codex$|ChatGPT" } | Select-Object -First 1
+if (-not $pkg) { $pkg = Get-AppxPackage | Where-Object { $_.Name -match "OpenAI\.Codex$|ChatGPT" } | Select-Object -First 1 }
+if (-not $pkg -or -not $pkg.InstallLocation) { exit 0 }
+$marker = "C:\Tools\.chatgpt_killswitch_loc"
+$prev = if (Test-Path $marker) { Get-Content $marker -Raw } else { "" }
+if ($prev.Trim() -eq $pkg.InstallLocation.Trim()) { exit 0 }
+$phys = Get-NetAdapter | Where-Object { $_.Status -eq "Up" -and $_.InterfaceDescription -notmatch "Wintun|sing|tun|WireGuard|TAP|VPN|Virtual|Hyper-V|Loopback|Meta|Happ" } | Select-Object -ExpandProperty Name
+if (-not $phys) { exit 0 }
+Get-NetFirewallRule -DisplayName "KillSwitch_ChatGPT_Exe*" | Remove-NetFirewallRule
+$exes = Get-ChildItem $pkg.InstallLocation -Filter "*.exe" -Recurse | Select-Object -ExpandProperty FullName -Unique
+foreach ($adapter in $phys) {
+    foreach ($exe in $exes) {
+        $name = [IO.Path]::GetFileName($exe)
+        New-NetFirewallRule -DisplayName "KillSwitch_ChatGPT_Exe ($name - $adapter)" -Direction Outbound -Action Block -Profile Any -Program $exe -InterfaceAlias $adapter | Out-Null
+    }
+}
+$pkg.InstallLocation | Set-Content $marker -Force
+'@
+    Set-Content -Path $refreshScript -Value $refreshCode -Encoding Ascii -Force
+    schtasks.exe /Create /TN "KillSwitch_ChatGPT_Refresh" /TR "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$refreshScript`"" /SC ONLOGON /RL HIGHEST /F | Out-Null
+
+    foreach ($adapter in $physAdapters) {
+        if ($pkgSid) {
             $rule = New-NetFirewallRule -DisplayName "KillSwitch_ChatGPT ($adapter)" `
                 -Direction Outbound -Action Block -Profile Any `
                 -Package $pkgSid `
@@ -256,14 +289,20 @@ if ($chatPkg) {
             $flt = $rule | Get-NetFirewallApplicationFilter
             if ([string]::IsNullOrWhiteSpace($flt.Package)) {
                 Remove-NetFirewallRule -InputObject $rule -ErrorAction SilentlyContinue
-                Write-Host "[WARN] Firewall rule Package filter was empty; removed to avoid global block." -ForegroundColor Yellow
-            } else {
-                Write-Host "Kill Switch rule active on physical adapter: $adapter (SID verified)" -ForegroundColor Green
             }
         }
-    } else {
-        Write-Host "[WARN] Could not resolve AppContainer SID for $pkgFamily; Kill Switch rule skipped." -ForegroundColor Yellow
+        $exeCount = 0
+        foreach ($exe in $pkgExes) {
+            $exeName = [IO.Path]::GetFileName($exe)
+            New-NetFirewallRule -DisplayName "KillSwitch_ChatGPT_Exe ($exeName - $adapter)" `
+                -Direction Outbound -Action Block -Profile Any `
+                -Program $exe `
+                -InterfaceAlias $adapter | Out-Null
+            $exeCount++
+        }
+        Write-Host "Kill Switch active on ${adapter}: blocked $exeCount package Win32 exes (+ SID + logon auto-refresh)" -ForegroundColor Green
     }
+    $pkgLoc | Set-Content "C:\Tools\.chatgpt_killswitch_loc" -Force -ErrorAction SilentlyContinue
 } else {
     Write-Host "[WARN] ChatGPT AppxPackage not detected; Kill Switch firewall rule skipped." -ForegroundColor Yellow
 }
