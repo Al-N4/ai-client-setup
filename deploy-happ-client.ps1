@@ -2,11 +2,10 @@
 .SYNOPSIS
     Turnkey installer:
     1. Installs Happ 4.8.17 if missing
-    2. Pre-configures Sing-box TUN + Per-App ONLY (ChatGPT.exe, Codex.exe, codex.exe by name) + SystemProxy=OFF + Autostart
-    3. Imports user's VPN subscription/key via happ://add/ and lets user connect first (so ChatGPT downloads over VPN if ISP throttles oaistatic.com)
-    4. Installs latest official ChatGPT Desktop (winget or dynamically resolved latest ChatGPT-x64.msix from microsoft/winget-pkgs)
-    5. Installs Per-App Windows Firewall Kill Switch (verified AppContainer SID)
-    6. Creates isolated Desktop shortcut 'AI-Browser (VPN)' (Chrome / Edge / Yandex / Brave)
+    2. Pre-configures Sing-box TUN + Per-App ONLY (ChatGPT.exe, Codex.exe, codex.exe by name) + SystemProxy=OFF + Inbounds HTTP=ON + Autostart
+    3. Imports user's VPN subscription/key via happ://add/ and pauses so user connects first
+    4. Installs latest official ChatGPT Desktop (winget or dynamically resolved latest ChatGPT-x64.msix) + LoopbackExempt
+    5. Creates leak-proof Desktop shortcuts: 'AI-Browser (VPN)' (full browser) & 'ChatGPT Web (VPN)' (app window), both locked to Happ local proxy
 #>
 param(
     [string]$SubUrl = "",
@@ -20,6 +19,22 @@ function Test-IsAdmin {
     $id = [Security.Principal.WindowsIdentity]::GetCurrent()
     $p  = New-Object Security.Principal.WindowsPrincipal($id)
     return $p.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+
+function Test-LocalPort([int]$Port, [int]$TimeoutMs = 200) {
+    $client = New-Object System.Net.Sockets.TcpClient
+    try {
+        $iar = $client.BeginConnect("127.0.0.1", $Port, $null, $null)
+        if ($iar.AsyncWaitHandle.WaitOne($TimeoutMs, $false) -and $client.Connected) {
+            $client.EndConnect($iar)
+            return $true
+        }
+        return $false
+    } catch {
+        return $false
+    } finally {
+        $client.Close()
+    }
 }
 
 if (-not (Test-IsAdmin)) {
@@ -37,23 +52,15 @@ if ([string]::IsNullOrWhiteSpace($SubUrl)) {
     $SubUrl = (Read-Host "VPN Key/URL").Trim()
 }
 
-Write-Host "`n=== [1/6] Checking OS & Physical Network Adapters ===" -ForegroundColor Cyan
+Write-Host "`n=== [1/5] Checking OS & Cleaning stale test firewall rules ===" -ForegroundColor Cyan
 $os = Get-CimInstance Win32_OperatingSystem
 Write-Host "OS: $($os.Caption) (Build $($os.BuildNumber))"
+Get-NetFirewallRule -DisplayName "KillSwitch_ChatGPT*" -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+Get-NetFirewallRule -DisplayName "KillSwitch_Test_NoAlias" -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+schtasks.exe /Delete /TN "KillSwitch_ChatGPT_Refresh" /F 2>$null | Out-Null
+Remove-Item "C:\Tools\refresh-chatgpt-killswitch.ps1","C:\Tools\.chatgpt_killswitch_loc" -Force -ErrorAction SilentlyContinue
 
-$physAdapters = Get-NetAdapter | Where-Object {
-    $_.Status -eq "Up" -and
-    $_.InterfaceDescription -notmatch "Wintun|sing|tun|WireGuard|TAP|VPN|Virtual|Hyper-V|Loopback|Meta|Happ"
-} | Select-Object -ExpandProperty Name
-
-if (-not $physAdapters) {
-    Write-Host "[ERROR] No active physical network adapter found!" -ForegroundColor Red
-    pause
-    exit 1
-}
-Write-Host "Physical adapter(s) for Kill Switch: $($physAdapters -join ', ')" -ForegroundColor Green
-
-Write-Host "`n=== [2/6] Stopping conflicting VPN processes ===" -ForegroundColor Cyan
+Write-Host "`n=== [2/5] Stopping conflicting VPN processes ===" -ForegroundColor Cyan
 Stop-Service -Name "IncyTunnel" -Force -ErrorAction SilentlyContinue
 Get-Process -ErrorAction SilentlyContinue | Where-Object {
     $_.ProcessName -match "^(Happ|v2rayN|xray|sing-box|mihomo|incy|incy-worker)$"
@@ -63,7 +70,7 @@ Get-Process -ErrorAction SilentlyContinue | Where-Object {
 }
 Start-Sleep -Seconds 1
 
-Write-Host "`n=== [3/6] Installing / Configuring Happ ===" -ForegroundColor Cyan
+Write-Host "`n=== [3/5] Installing / Configuring Happ ===" -ForegroundColor Cyan
 $happExe = "C:\Program Files\FlyFrogLLC\Happ\Happ.exe"
 if (-not (Test-Path $happExe)) {
     $setupUrl  = "https://github.com/Happ-proxy/happ-desktop/releases/download/4.8.17/setup-Happ.x64.exe"
@@ -175,11 +182,11 @@ function Get-LatestChatGptMsixUrl {
     return $fallback
 }
 
-Write-Host "`n=== [4/6] Checking / Installing ChatGPT Desktop ===" -ForegroundColor Cyan
+Write-Host "`n=== [4/5] Checking / Installing ChatGPT Desktop ===" -ForegroundColor Cyan
 $chatPkg = Get-ChatGptPkg
 if (-not $chatPkg -and -not $SkipChatGptInstall) {
     if ([int]$os.BuildNumber -lt 19041) {
-        Write-Host "[WARN] Windows build $($os.BuildNumber) < 19041. MSIX ChatGPT package is not supported; use AI-Browser shortcut." -ForegroundColor Yellow
+        Write-Host "[WARN] Windows build $($os.BuildNumber) < 19041. MSIX ChatGPT package is not supported; use ChatGPT Web (VPN) shortcut." -ForegroundColor Yellow
     } else {
         Write-Host ""
         Write-Host "ACTION REQUIRED BEFORE DOWNLOADING CHATGPT:" -ForegroundColor Yellow
@@ -187,10 +194,10 @@ if (-not $chatPkg -and -not $SkipChatGptInstall) {
         Read-Host "Press Enter once Happ is connected (or just Enter to try direct download)"
 
         $proxyArgs = @()
-        if (Test-NetConnection 127.0.0.1 -Port 10808 -InformationLevel Quiet -WarningAction SilentlyContinue) {
+        if (Test-LocalPort 10808) {
             $proxyArgs = @("-x", "socks5h://127.0.0.1:10808")
             Write-Host "Downloading via Happ SOCKS5 (127.0.0.1:10808)..." -ForegroundColor Green
-        } elseif (Test-NetConnection 127.0.0.1 -Port 10809 -InformationLevel Quiet -WarningAction SilentlyContinue) {
+        } elseif (Test-LocalPort 10809) {
             $proxyArgs = @("-x", "http://127.0.0.1:10809")
             Write-Host "Downloading via Happ HTTP (127.0.0.1:10809)..." -ForegroundColor Green
         }
@@ -215,99 +222,12 @@ if (-not $chatPkg -and -not $SkipChatGptInstall) {
     }
 }
 
-function Get-AppContainerSid([string]$PackageFamilyName) {
-    $mapPath = "HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppContainer\Mappings"
-    $hit = Get-ChildItem $mapPath -ErrorAction SilentlyContinue | Where-Object {
-        (Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue).Moniker -eq $PackageFamilyName
-    } | Select-Object -First 1
-    if ($hit) { return $hit.PSChildName }
-
-    $out = (CheckNetIsolation LoopbackExempt -s) -join "`n"
-    $escaped = [regex]::Escape($PackageFamilyName)
-    if ($out -match "(?is)$escaped\s+SID:\s*(S-1-15-2-[0-9-]+)") {
-        return $Matches[1]
-    }
-    return $null
-}
-
-Write-Host "`n=== [5/6] Installing Per-App Kill Switch (Windows Firewall) ===" -ForegroundColor Cyan
-Get-NetFirewallRule -DisplayName "KillSwitch_ChatGPT*" -ErrorAction SilentlyContinue | Remove-NetFirewallRule
 if ($chatPkg) {
-    $pkgFamily = $chatPkg.PackageFamilyName
-    $pkgLoc    = $chatPkg.InstallLocation
-    Write-Host "Found ChatGPT package: $($chatPkg.Name) ($pkgFamily)" -ForegroundColor Green
-    CheckNetIsolation LoopbackExempt -a -n="$pkgFamily" | Out-Null
-
-    $pkgSid = Get-AppContainerSid $pkgFamily
-    if (-not $pkgSid) {
-        Write-Host "Initializing ChatGPT AppContainer SID..."
-        Start-Process "explorer.exe" "shell:AppsFolder\$pkgFamily!App" -ErrorAction SilentlyContinue
-        Start-Sleep -Seconds 4
-        Get-Process -Name "ChatGPT","Codex" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-        $pkgSid = Get-AppContainerSid $pkgFamily
-    }
-
-    # OpenAI.Codex uses Desktop Bridge (Windows.FullTrustApplication), so processes run as Win32
-    # outside AppContainer SID. Block all package EXEs on physical adapters via -Program too.
-    $pkgExes = @()
-    if ($pkgLoc -and (Test-Path $pkgLoc)) {
-        $pkgExes = @(Get-ChildItem $pkgLoc -Filter "*.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName -Unique)
-    }
-
-    $refreshDir = "C:\Tools"
-    New-Item -ItemType Directory -Force $refreshDir | Out-Null
-    $refreshScript = Join-Path $refreshDir "refresh-chatgpt-killswitch.ps1"
-    $refreshCode = @'
-$ErrorActionPreference = "SilentlyContinue"
-$pkg = Get-AppxPackage -AllUsers | Where-Object { $_.Name -match "OpenAI\.Codex$|ChatGPT" } | Select-Object -First 1
-if (-not $pkg) { $pkg = Get-AppxPackage | Where-Object { $_.Name -match "OpenAI\.Codex$|ChatGPT" } | Select-Object -First 1 }
-if (-not $pkg -or -not $pkg.InstallLocation) { exit 0 }
-$marker = "C:\Tools\.chatgpt_killswitch_loc"
-$prev = if (Test-Path $marker) { Get-Content $marker -Raw } else { "" }
-if ($prev.Trim() -eq $pkg.InstallLocation.Trim()) { exit 0 }
-$phys = Get-NetAdapter | Where-Object { $_.Status -eq "Up" -and $_.InterfaceDescription -notmatch "Wintun|sing|tun|WireGuard|TAP|VPN|Virtual|Hyper-V|Loopback|Meta|Happ" } | Select-Object -ExpandProperty Name
-if (-not $phys) { exit 0 }
-Get-NetFirewallRule -DisplayName "KillSwitch_ChatGPT_Exe*" | Remove-NetFirewallRule
-$exes = Get-ChildItem $pkg.InstallLocation -Filter "*.exe" -Recurse | Select-Object -ExpandProperty FullName -Unique
-foreach ($adapter in $phys) {
-    foreach ($exe in $exes) {
-        $name = [IO.Path]::GetFileName($exe)
-        New-NetFirewallRule -DisplayName "KillSwitch_ChatGPT_Exe ($name - $adapter)" -Direction Outbound -Action Block -Profile Any -Program $exe -InterfaceAlias $adapter | Out-Null
-    }
-}
-$pkg.InstallLocation | Set-Content $marker -Force
-'@
-    Set-Content -Path $refreshScript -Value $refreshCode -Encoding Ascii -Force
-    schtasks.exe /Create /TN "KillSwitch_ChatGPT_Refresh" /TR "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$refreshScript`"" /SC ONLOGON /RL HIGHEST /F | Out-Null
-
-    foreach ($adapter in $physAdapters) {
-        if ($pkgSid) {
-            $rule = New-NetFirewallRule -DisplayName "KillSwitch_ChatGPT ($adapter)" `
-                -Direction Outbound -Action Block -Profile Any `
-                -Package $pkgSid `
-                -InterfaceAlias $adapter
-            $flt = $rule | Get-NetFirewallApplicationFilter
-            if ([string]::IsNullOrWhiteSpace($flt.Package)) {
-                Remove-NetFirewallRule -InputObject $rule -ErrorAction SilentlyContinue
-            }
-        }
-        $exeCount = 0
-        foreach ($exe in $pkgExes) {
-            $exeName = [IO.Path]::GetFileName($exe)
-            New-NetFirewallRule -DisplayName "KillSwitch_ChatGPT_Exe ($exeName - $adapter)" `
-                -Direction Outbound -Action Block -Profile Any `
-                -Program $exe `
-                -InterfaceAlias $adapter | Out-Null
-            $exeCount++
-        }
-        Write-Host "Kill Switch active on ${adapter}: blocked $exeCount package Win32 exes (+ SID + logon auto-refresh)" -ForegroundColor Green
-    }
-    $pkgLoc | Set-Content "C:\Tools\.chatgpt_killswitch_loc" -Force -ErrorAction SilentlyContinue
-} else {
-    Write-Host "[WARN] ChatGPT AppxPackage not detected; Kill Switch firewall rule skipped." -ForegroundColor Yellow
+    Write-Host "Found ChatGPT package: $($chatPkg.Name) ($($chatPkg.PackageFamilyName))" -ForegroundColor Green
+    CheckNetIsolation LoopbackExempt -a -n="$($chatPkg.PackageFamilyName)" | Out-Null
 }
 
-Write-Host "`n=== [6/6] Creating isolated AI-Browser (VPN) shortcut ===" -ForegroundColor Cyan
+Write-Host "`n=== [5/5] Creating leak-proof AI-Browser & ChatGPT Web shortcuts ===" -ForegroundColor Cyan
 if (-not $SkipBrowserShortcut) {
     $browserExe = @(
         "C:\Program Files\Google\Chrome\Application\chrome.exe",
@@ -322,37 +242,47 @@ if (-not $SkipBrowserShortcut) {
         $profileDir = Join-Path $env:LOCALAPPDATA "AI-Browser"
         New-Item -ItemType Directory -Force $profileDir | Out-Null
         $desktop = [Environment]::GetFolderPath("Desktop")
-        $lnkPath = Join-Path $desktop "AI-Browser (VPN).lnk"
-        $ws = New-Object -ComObject WScript.Shell
-        $sc = $ws.CreateShortcut($lnkPath)
-        $sc.TargetPath = $browserExe
 
-        $proxyPort = $null
-        if (Test-NetConnection 127.0.0.1 -Port 10808 -InformationLevel Quiet -WarningAction SilentlyContinue) {
-            $proxyPort = "socks5://127.0.0.1:10808"
-        } elseif (Test-NetConnection 127.0.0.1 -Port 10809 -InformationLevel Quiet -WarningAction SilentlyContinue) {
-            $proxyPort = "http://127.0.0.1:10809"
+        $proxyUrl = if (Test-LocalPort 10808) {
+            "socks5://127.0.0.1:10808"
+        } elseif (Test-LocalPort 10809) {
+            "http://127.0.0.1:10809"
         } else {
-            $proxyPort = "socks5://127.0.0.1:10808"
-            Write-Host "[WARN] Happ local port 10808/10809 not active yet; shortcut created for socks5://127.0.0.1:10808 (requires Happ connected)." -ForegroundColor Yellow
+            Write-Host "[WARN] Happ proxy port 10808/10809 not active yet; using socks5://127.0.0.1:10808 (requires Happ connected)." -ForegroundColor Yellow
+            "socks5://127.0.0.1:10808"
         }
 
-        $sc.Arguments  = "--user-data-dir=`"$profileDir`" --proxy-server=`"$proxyPort`" --proxy-bypass-list=`"localhost;127.0.0.1`" --host-resolver-rules=`"MAP * ~NOTFOUND , EXCLUDE 127.0.0.1 , EXCLUDE localhost`" --no-first-run `"https://chatgpt.com`""
-        $sc.IconLocation = "$browserExe,0"
-        $sc.Save()
-        Write-Host "Created Desktop shortcut: $lnkPath ($proxyPort)" -ForegroundColor Green
+        $commonFlags = "--user-data-dir=`"$profileDir`" --proxy-server=`"$proxyUrl`" --proxy-bypass-list=`"localhost;127.0.0.1`" --host-resolver-rules=`"MAP * ~NOTFOUND , EXCLUDE 127.0.0.1 , EXCLUDE localhost`" --no-first-run"
+        $ws = New-Object -ComObject WScript.Shell
+
+        $lnkBrowser = Join-Path $desktop "AI-Browser (VPN).lnk"
+        $sc1 = $ws.CreateShortcut($lnkBrowser)
+        $sc1.TargetPath   = $browserExe
+        $sc1.Arguments    = "$commonFlags `"https://chatgpt.com`""
+        $sc1.IconLocation = "$browserExe,0"
+        $sc1.Save()
+
+        $lnkApp = Join-Path $desktop "ChatGPT Web (VPN).lnk"
+        $sc2 = $ws.CreateShortcut($lnkApp)
+        $sc2.TargetPath   = $browserExe
+        $sc2.Arguments    = "$commonFlags --app=`"https://chatgpt.com`""
+        $sc2.IconLocation = "$browserExe,0"
+        $sc2.Save()
+
+        Write-Host "Created Desktop shortcuts ($proxyUrl, strict proxy Kill Switch):" -ForegroundColor Green
+        Write-Host "  - AI-Browser (VPN).lnk  (full browser for billing/email/OAuth)"
+        Write-Host "  - ChatGPT Web (VPN).lnk (clean standalone window)"
     } else {
-        Write-Host "[WARN] No Chromium browser (Chrome/Edge/Yandex/Brave) found for AI-Browser shortcut." -ForegroundColor Yellow
+        Write-Host "[WARN] No Chromium browser (Chrome/Edge/Yandex/Brave) found for AI-Browser shortcuts." -ForegroundColor Yellow
     }
 }
 
 Write-Host "`n==================== DONE ====================" -ForegroundColor Green
-Write-Host "Happ        : Sing-box TUN + Per-App ONLY (ChatGPT.exe, Codex.exe, codex.exe)"
-Write-Host "KillSwitch  : Active on $($physAdapters -join ', ')"
-Write-Host "AI-Browser  : Desktop shortcut 'AI-Browser (VPN)'"
+Write-Host "Happ         : Sing-box TUN + Per-App ONLY (ChatGPT.exe, Codex.exe, codex.exe)"
+Write-Host "Web Shortcuts: AI-Browser (VPN) + ChatGPT Web (VPN) -> strict proxy Kill Switch"
 Write-Host ""
-Write-Host "FINAL CHECK:" -ForegroundColor Yellow
-Write-Host "  1) Make sure Happ is connected to 'Germany | AI' or 'USA | AI' (NOT Auto!)"
-Write-Host "  2) Verify ChatGPT Desktop works and regular browser keeps local RF IP"
-Write-Host "  3) Disconnect Happ briefly and verify ChatGPT cannot connect (Kill Switch test)"
+Write-Host "FINAL STEPS IN HAPP:" -ForegroundColor Yellow
+Write-Host "  1) Select 'Germany | AI' or 'USA | AI' (NOT Auto!) and Connect"
+Write-Host "  2) In Happ Settings -> Subscriptions: enable auto-connect on open (last server)"
+Write-Host "  3) For first ChatGPT Desktop login: copy login URL from browser into 'AI-Browser (VPN)'"
 pause

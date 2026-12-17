@@ -6,17 +6,18 @@ if (-not $p.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     exit 0
 }
 
-Write-Host "=== Resetting VPNs, KillSwitch & Proxy ===" -ForegroundColor Cyan
+Write-Host "=== Resetting VPNs, Firewall rules & Proxy ===" -ForegroundColor Cyan
 Get-Process | Where-Object { $_.ProcessName -match "^(v2rayN|xray|sing-box|mihomo|incy|incy-worker|Happ)$" } | Stop-Process -Force
 Get-NetFirewallRule -DisplayName "KillSwitch_ChatGPT*" | Remove-NetFirewallRule
+Get-NetFirewallRule -DisplayName "KillSwitch_Test_NoAlias" | Remove-NetFirewallRule
 schtasks.exe /Delete /TN "v2rayN_ChatGPT_VPN" /F | Out-Null
 schtasks.exe /Delete /TN "KillSwitch_ChatGPT_Refresh" /F | Out-Null
-Remove-Item "C:\Tools\refresh-chatgpt-killswitch.ps1","C:\Tools\.chatgpt_killswitch_loc" -Force -ErrorAction SilentlyContinue
+Remove-Item "C:\Tools\refresh-chatgpt-killswitch.ps1","C:\Tools\.chatgpt_killswitch_loc" -Force
 Remove-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -Name "Happ"
 Stop-Service -Name "IncyTunnel","AmneziaVPN-service","HappService" -Force
 Set-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings" -Name ProxyEnable -Value 0
 netsh winhttp reset proxy | Out-Null
 ipconfig /flushdns | Out-Null
 
-Write-Host "`nDONE! VPNs stopped, KillSwitch removed, proxy reset (adapter DNS left untouched)." -ForegroundColor Green
+Write-Host "`nDONE! VPNs stopped, test firewall rules removed, proxy reset (adapter DNS left untouched)." -ForegroundColor Green
 pause
