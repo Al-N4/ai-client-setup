@@ -57,7 +57,7 @@ $os = Get-CimInstance Win32_OperatingSystem
 Write-Host "OS: $($os.Caption) (Build $($os.BuildNumber))"
 Get-NetFirewallRule -DisplayName "KillSwitch_ChatGPT*" -ErrorAction SilentlyContinue | Remove-NetFirewallRule
 Get-NetFirewallRule -DisplayName "KillSwitch_Test_NoAlias" -ErrorAction SilentlyContinue | Remove-NetFirewallRule
-schtasks.exe /Delete /TN "KillSwitch_ChatGPT_Refresh" /F 2>$null | Out-Null
+Unregister-ScheduledTask -TaskName "KillSwitch_ChatGPT_Refresh" -Confirm:$false -ErrorAction SilentlyContinue
 Remove-Item "C:\Tools\refresh-chatgpt-killswitch.ps1","C:\Tools\.chatgpt_killswitch_loc" -Force -ErrorAction SilentlyContinue
 
 Write-Host "`n=== [2/5] Stopping conflicting VPN processes ===" -ForegroundColor Cyan
@@ -73,13 +73,19 @@ Start-Sleep -Seconds 1
 Write-Host "`n=== [3/5] Installing / Configuring Happ ===" -ForegroundColor Cyan
 $happExe = "C:\Program Files\FlyFrogLLC\Happ\Happ.exe"
 if (-not (Test-Path $happExe)) {
-    $setupUrl  = "https://github.com/Happ-proxy/happ-desktop/releases/download/4.8.17/setup-Happ.x64.exe"
-    $setupPath = Join-Path $env:TEMP "setup-Happ.x64.exe"
-    Write-Host "Downloading Happ 4.8.17..."
-    curl.exe -L $setupUrl -o $setupPath
-    Write-Host "Installing Happ silently..."
-    Start-Process $setupPath -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART" -Wait
-    Remove-Item $setupPath -Force -ErrorAction SilentlyContinue
+    $localSetup = Join-Path $PSScriptRoot "setup-Happ.x64.exe"
+    if (Test-Path $localSetup) {
+        Write-Host "Installing Happ from local installer ($localSetup)..."
+        Start-Process $localSetup -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART" -Wait
+    } else {
+        $setupUrl  = "https://github.com/Happ-proxy/happ-desktop/releases/download/4.8.17/setup-Happ.x64.exe"
+        $setupPath = Join-Path $env:TEMP "setup-Happ.x64.exe"
+        Write-Host "Downloading Happ 4.8.17..."
+        curl.exe -L $setupUrl -o $setupPath
+        Write-Host "Installing Happ silently..."
+        Start-Process $setupPath -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART" -Wait
+        Remove-Item $setupPath -Force -ErrorAction SilentlyContinue
+    }
 }
 
 if (-not (Test-Path $happExe)) {
@@ -232,11 +238,27 @@ if (-not $SkipBrowserShortcut) {
     $browserExe = @(
         "C:\Program Files\Google\Chrome\Application\chrome.exe",
         "C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
-        "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
         "C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+        "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        "C:\Program Files\Yandex\YandexBrowser\Application\browser.exe",
+        "C:\Program Files (x86)\Yandex\YandexBrowser\Application\browser.exe",
         "$env:LOCALAPPDATA\Yandex\YandexBrowser\Application\browser.exe",
         "C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe"
     ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+
+    if (-not $browserExe) {
+        $browserExe = @(
+            "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\chrome.exe",
+            "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\msedge.exe",
+            "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\browser.exe",
+            "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\browser.exe"
+        ) | ForEach-Object {
+            (Get-ItemProperty $_ -ErrorAction SilentlyContinue).'(default)'
+        } | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+    }
+    if (-not $browserExe) {
+        $browserExe = (Get-Process -Name "chrome","msedge","browser","brave" -ErrorAction SilentlyContinue | Select-Object -First 1).Path
+    }
 
     if ($browserExe) {
         $profileDir = Join-Path $env:LOCALAPPDATA "AI-Browser"
