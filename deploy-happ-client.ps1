@@ -78,12 +78,30 @@ if (-not (Test-Path $happExe)) {
         Write-Host "Installing Happ from local installer ($localSetup)..."
         Start-Process $localSetup -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART" -Wait
     } else {
-        $setupUrl  = "https://github.com/Happ-proxy/happ-desktop/releases/download/4.8.17/setup-Happ.x64.exe"
-        $setupPath = Join-Path $env:TEMP "setup-Happ.x64.exe"
-        Write-Host "Downloading Happ 4.8.17..."
-        curl.exe -L $setupUrl -o $setupPath
-        Write-Host "Installing Happ silently..."
-        Start-Process $setupPath -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART" -Wait
+        $primaryUrl  = "https://storage.yandexcloud.net/happ-client-setup/win/setup-Happ.x64.exe"
+        $fallbackUrl = "https://github.com/Happ-proxy/happ-desktop/releases/download/4.8.17/setup-Happ.x64.exe"
+        $setupPath   = Join-Path $env:TEMP "setup-Happ.x64.exe"
+        $downloaded  = $false
+
+        Write-Host "Downloading Happ 4.8.17 (Yandex Cloud mirror)..."
+        curl.exe -fL --retry 2 --connect-timeout 15 --max-time 300 $primaryUrl -o $setupPath
+        if ($LASTEXITCODE -eq 0 -and (Test-Path $setupPath) -and (Get-Item $setupPath).Length -gt 10MB) {
+            $downloaded = $true
+        } else {
+            Write-Host "[WARN] Yandex Cloud mirror failed, trying GitHub fallback..." -ForegroundColor Yellow
+            Remove-Item $setupPath -Force -ErrorAction SilentlyContinue
+            curl.exe -fL --retry 2 --connect-timeout 15 $fallbackUrl -o $setupPath
+            if ($LASTEXITCODE -eq 0 -and (Test-Path $setupPath) -and (Get-Item $setupPath).Length -gt 10MB) {
+                $downloaded = $true
+            }
+        }
+
+        if ($downloaded) {
+            Write-Host "Installing Happ silently..."
+            Start-Process $setupPath -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART" -Wait
+        } else {
+            Write-Host "[ERROR] Failed to download Happ installer from both Yandex Cloud and GitHub." -ForegroundColor Red
+        }
         Remove-Item $setupPath -Force -ErrorAction SilentlyContinue
     }
 }
