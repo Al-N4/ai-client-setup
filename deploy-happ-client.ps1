@@ -2,13 +2,15 @@
 .SYNOPSIS
     Turnkey installer:
     1. Installs Happ 4.8.17 if missing
-    2. Pre-configures Sing-box TUN + Per-App ONLY (ChatGPT.exe, Codex.exe, codex.exe by name) + SystemProxy=OFF + Inbounds HTTP=ON + Autostart
+    2. Pre-configures Sing-box TUN + Per-App ONLY (by -Mode: chatgpt | claude | both) + SystemProxy=OFF + Inbounds HTTP=ON + Autostart
     3. Imports user's VPN subscription/key via happ://add/ and pauses so user connects first
-    4. Installs latest official ChatGPT Desktop (winget or dynamically resolved latest ChatGPT-x64.msix) + LoopbackExempt
-    5. Creates leak-proof Desktop shortcuts: 'AI-Browser (VPN)' (full browser) & 'ChatGPT Web (VPN)' (app window), both locked to Happ local proxy
+    4. Checks/installs ChatGPT Desktop (for chatgpt|both) and checks Claude Desktop (for claude|both)
+    5. Creates leak-proof Desktop shortcuts: 'AI-Browser (VPN)' & 'ChatGPT Web (VPN)' (profile AI-Browser) and/or 'Claude Web (VPN)' (profile Claude-Browser-VPN)
 #>
 param(
     [string]$SubUrl = "",
+    [ValidateSet("chatgpt", "claude", "both")]
+    [string]$Mode = "chatgpt",
     [switch]$SkipChatGptInstall,
     [switch]$SkipBrowserShortcut
 )
@@ -41,6 +43,7 @@ if (-not (Test-IsAdmin)) {
     Write-Host "[!] Elevating to Administrator..." -ForegroundColor Yellow
     $argList = "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`""
     if (-not [string]::IsNullOrWhiteSpace($SubUrl)) { $argList += " -SubUrl `"$SubUrl`"" }
+    if (-not [string]::IsNullOrWhiteSpace($Mode))   { $argList += " -Mode `"$Mode`"" }
     if ($SkipChatGptInstall)    { $argList += " -SkipChatGptInstall" }
     if ($SkipBrowserShortcut) { $argList += " -SkipBrowserShortcut" }
     Start-Process powershell.exe -Verb RunAs -ArgumentList $argList
@@ -55,6 +58,7 @@ if ([string]::IsNullOrWhiteSpace($SubUrl)) {
 Write-Host "`n=== [1/5] Checking OS & Cleaning stale test firewall rules ===" -ForegroundColor Cyan
 $os = Get-CimInstance Win32_OperatingSystem
 Write-Host "OS: $($os.Caption) (Build $($os.BuildNumber))"
+Write-Host "Mode: $Mode"
 Get-NetFirewallRule -DisplayName "KillSwitch_ChatGPT*" -ErrorAction SilentlyContinue | Remove-NetFirewallRule
 Get-NetFirewallRule -DisplayName "KillSwitch_Test_NoAlias" -ErrorAction SilentlyContinue | Remove-NetFirewallRule
 Unregister-ScheduledTask -TaskName "KillSwitch_ChatGPT_Refresh" -Confirm:$false -ErrorAction SilentlyContinue
@@ -161,14 +165,23 @@ Set-ItemProperty -Path $advReg -Name "localDns"            -Value "true"
 Set-ItemProperty -Path $advReg -Name "tunProvider"         -Value "sing-box"
 Set-ItemProperty -Path $inbReg -Name "httpEnabled"         -Value "true"
 
-$appBytes = New-HappAppListBytes @("ChatGPT.exe", "Codex.exe", "codex.exe")
+$perAppNames = @()
+if ($Mode -in @("chatgpt", "both")) {
+    $perAppNames += @("ChatGPT.exe", "Codex.exe", "codex.exe")
+}
+if ($Mode -in @("claude", "both")) {
+    $perAppNames += @("Claude.exe", "claude.exe")
+}
+$perAppLabel = $perAppNames -join ", "
+
+$appBytes = New-HappAppListBytes $perAppNames
 Set-ItemProperty -Path $perReg -Name "enabled" -Value "true"
 Set-ItemProperty -Path $perReg -Name "mode"    -Value 2
 Set-ItemProperty -Path $perReg -Name "appList" -Value $appBytes -Type Binary
 Remove-ItemProperty -Path $perReg -Name "iconCacheJson" -ErrorAction SilentlyContinue
 
 Set-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -Name "Happ" -Value "`"$happExe`""
-Write-Host "Happ configured: Sing-box TUN, Per-App ONLY (ChatGPT.exe, Codex.exe, codex.exe), SystemProxy=OFF." -ForegroundColor Green
+Write-Host "Happ configured: Sing-box TUN, Per-App ONLY ($perAppLabel), SystemProxy=OFF." -ForegroundColor Green
 
 if (-not [string]::IsNullOrWhiteSpace($SubUrl)) {
     Set-Clipboard -Value $SubUrl
@@ -206,52 +219,78 @@ function Get-LatestChatGptMsixUrl {
     return $fallback
 }
 
-Write-Host "`n=== [4/5] Checking / Installing ChatGPT Desktop ===" -ForegroundColor Cyan
-$chatPkg = Get-ChatGptPkg
-if (-not $chatPkg -and -not $SkipChatGptInstall) {
-    if ([int]$os.BuildNumber -lt 19041) {
-        Write-Host "[WARN] Windows build $($os.BuildNumber) < 19041. MSIX ChatGPT package is not supported; use ChatGPT Web (VPN) shortcut." -ForegroundColor Yellow
-    } else {
-        Write-Host ""
-        Write-Host "ACTION REQUIRED BEFORE DOWNLOADING CHATGPT:" -ForegroundColor Yellow
-        Write-Host "  In the Happ window, select 'Germany | AI' or 'USA | AI' (NOT Auto!) and click Connect." -ForegroundColor Yellow
-        Read-Host "Press Enter once Happ is connected (or just Enter to try direct download)"
-
-        $proxyArgs = @()
-        if (Test-LocalPort 10808) {
-            $proxyArgs = @("-x", "socks5h://127.0.0.1:10808")
-            Write-Host "Downloading via Happ SOCKS5 (127.0.0.1:10808)..." -ForegroundColor Green
-        } elseif (Test-LocalPort 10809) {
-            $proxyArgs = @("-x", "http://127.0.0.1:10809")
-            Write-Host "Downloading via Happ HTTP (127.0.0.1:10809)..." -ForegroundColor Green
-        }
-
-        $hasWinget = Get-Command winget -ErrorAction SilentlyContinue
-        if ($hasWinget -and $proxyArgs.Count -eq 0) {
-            Write-Host "Installing OpenAI.ChatGPT via winget..."
-            winget install --id OpenAI.ChatGPT --exact --source winget --accept-package-agreements --accept-source-agreements
+Write-Host "`n=== [4/5] Checking / Installing Desktop apps ($Mode) ===" -ForegroundColor Cyan
+if ($Mode -in @("chatgpt", "both")) {
+    $chatPkg = Get-ChatGptPkg
+    if (-not $chatPkg -and -not $SkipChatGptInstall) {
+        if ([int]$os.BuildNumber -lt 19041) {
+            Write-Host "[WARN] Windows build $($os.BuildNumber) < 19041. MSIX ChatGPT package is not supported; use ChatGPT Web (VPN) shortcut." -ForegroundColor Yellow
         } else {
-            $msixUrl = Get-LatestChatGptMsixUrl
-            $msixPath = Join-Path $env:TEMP "ChatGPT-x64.msix"
-            Write-Host "Downloading latest ChatGPT MSIX: $msixUrl"
-            & curl.exe -L @proxyArgs $msixUrl -o $msixPath
-            try {
-                Add-AppxPackage -Path $msixPath -ErrorAction Stop
-            } catch {
-                Write-Host "[ERROR] Add-AppxPackage failed: $($_.Exception.Message)" -ForegroundColor Red
+            Write-Host ""
+            Write-Host "ACTION REQUIRED BEFORE DOWNLOADING CHATGPT:" -ForegroundColor Yellow
+            Write-Host "  In the Happ window, select 'Germany | AI' or 'USA | AI' (NOT Auto!) and click Connect." -ForegroundColor Yellow
+            Read-Host "Press Enter once Happ is connected (or just Enter to try direct download)"
+
+            $proxyArgs = @()
+            if (Test-LocalPort 10808) {
+                $proxyArgs = @("-x", "socks5h://127.0.0.1:10808")
+                Write-Host "Downloading via Happ SOCKS5 (127.0.0.1:10808)..." -ForegroundColor Green
+            } elseif (Test-LocalPort 10809) {
+                $proxyArgs = @("-x", "http://127.0.0.1:10809")
+                Write-Host "Downloading via Happ HTTP (127.0.0.1:10809)..." -ForegroundColor Green
             }
-            Remove-Item $msixPath -Force -ErrorAction SilentlyContinue
+
+            $hasWinget = Get-Command winget -ErrorAction SilentlyContinue
+            if ($hasWinget -and $proxyArgs.Count -eq 0) {
+                Write-Host "Installing OpenAI.ChatGPT via winget..."
+                winget install --id OpenAI.ChatGPT --exact --source winget --accept-package-agreements --accept-source-agreements
+            } else {
+                $msixUrl = Get-LatestChatGptMsixUrl
+                $msixPath = Join-Path $env:TEMP "ChatGPT-x64.msix"
+                Write-Host "Downloading latest ChatGPT MSIX: $msixUrl"
+                & curl.exe -L @proxyArgs $msixUrl -o $msixPath
+                try {
+                    Add-AppxPackage -Path $msixPath -ErrorAction Stop
+                } catch {
+                    Write-Host "[ERROR] Add-AppxPackage failed: $($_.Exception.Message)" -ForegroundColor Red
+                }
+                Remove-Item $msixPath -Force -ErrorAction SilentlyContinue
+            }
+            $chatPkg = Get-ChatGptPkg
         }
-        $chatPkg = Get-ChatGptPkg
+    }
+
+    if ($chatPkg) {
+        Write-Host "Found ChatGPT package: $($chatPkg.Name) ($($chatPkg.PackageFamilyName))" -ForegroundColor Green
+        CheckNetIsolation LoopbackExempt -a -n="$($chatPkg.PackageFamilyName)" | Out-Null
     }
 }
 
-if ($chatPkg) {
-    Write-Host "Found ChatGPT package: $($chatPkg.Name) ($($chatPkg.PackageFamilyName))" -ForegroundColor Green
-    CheckNetIsolation LoopbackExempt -a -n="$($chatPkg.PackageFamilyName)" | Out-Null
+if ($Mode -in @("claude", "both")) {
+    $claudeExe = @(
+        "$env:LOCALAPPDATA\AnthropicClaude\claude.exe",
+        "$env:LOCALAPPDATA\Programs\claude\Claude.exe",
+        "$env:LOCALAPPDATA\Programs\Claude\Claude.exe",
+        "$env:ProgramFiles\Claude\Claude.exe"
+    ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+    $claudePkg = Get-AppxPackage -ErrorAction SilentlyContinue | Where-Object { $_.Name -match "Claude" } | Select-Object -First 1
+
+    if ($claudeExe) {
+        Write-Host "Found Claude Desktop: $claudeExe" -ForegroundColor Green
+    } elseif ($claudePkg) {
+        Write-Host "Found Claude package: $($claudePkg.Name) ($($claudePkg.PackageFamilyName))" -ForegroundColor Green
+        CheckNetIsolation LoopbackExempt -a -n="$($claudePkg.PackageFamilyName)" | Out-Null
+    } else {
+        Write-Host "Claude Desktop not found." -ForegroundColor Yellow
+        Write-Host "  Install from: https://claude.ai/download"
+        Write-Host "  Or via winget: winget install --id Anthropic.Claude --exact --source winget"
+    }
+    Write-Host "  [IMPORTANT for Claude Desktop] For 2 min of first login (OAuth), disable Per-App Proxy" -ForegroundColor Yellow
+    Write-Host "  in Happ (full TUN) so RU IP doesn't leak. Then re-enable Per-App Proxy (Claude.exe/claude.exe already added)." -ForegroundColor Yellow
 }
 
-Write-Host "`n=== [5/5] Creating leak-proof AI-Browser & ChatGPT Web shortcuts ===" -ForegroundColor Cyan
+Write-Host "`n=== [5/5] Creating leak-proof VPN browser shortcuts ($Mode) ===" -ForegroundColor Cyan
+$createdShortcuts = @()
 if (-not $SkipBrowserShortcut) {
     $browserExe = @(
         "C:\Program Files\Google\Chrome\Application\chrome.exe",
@@ -279,8 +318,6 @@ if (-not $SkipBrowserShortcut) {
     }
 
     if ($browserExe) {
-        $profileDir = Join-Path $env:LOCALAPPDATA "AI-Browser"
-        New-Item -ItemType Directory -Force $profileDir | Out-Null
         $desktop = [Environment]::GetFolderPath("Desktop")
 
         $proxyUrl = if (Test-LocalPort 10808) {
@@ -292,37 +329,66 @@ if (-not $SkipBrowserShortcut) {
             "socks5://127.0.0.1:10808"
         }
 
-        $commonFlags = "--user-data-dir=`"$profileDir`" --proxy-server=`"$proxyUrl`" --proxy-bypass-list=`"localhost;127.0.0.1`" --host-resolver-rules=`"MAP * ~NOTFOUND , EXCLUDE 127.0.0.1 , EXCLUDE localhost`" --no-first-run"
         $ws = New-Object -ComObject WScript.Shell
-
-        $lnkBrowser = Join-Path $desktop "AI-Browser (VPN).lnk"
-        $sc1 = $ws.CreateShortcut($lnkBrowser)
-        $sc1.TargetPath   = $browserExe
-        $sc1.Arguments    = "$commonFlags `"https://chatgpt.com`""
-        $sc1.IconLocation = "$browserExe,0"
-        $sc1.Save()
-
-        $lnkApp = Join-Path $desktop "ChatGPT Web (VPN).lnk"
-        $sc2 = $ws.CreateShortcut($lnkApp)
-        $sc2.TargetPath   = $browserExe
-        $sc2.Arguments    = "$commonFlags --app=`"https://chatgpt.com`""
-        $sc2.IconLocation = "$browserExe,0"
-        $sc2.Save()
-
         Write-Host "Created Desktop shortcuts ($proxyUrl, strict proxy Kill Switch):" -ForegroundColor Green
-        Write-Host "  - AI-Browser (VPN).lnk  (full browser for billing/email/OAuth)"
-        Write-Host "  - ChatGPT Web (VPN).lnk (clean standalone window)"
+
+        if ($Mode -in @("chatgpt", "both")) {
+            $gptProfileDir = Join-Path $env:LOCALAPPDATA "AI-Browser"
+            New-Item -ItemType Directory -Force $gptProfileDir | Out-Null
+            $gptFlags = "--user-data-dir=`"$gptProfileDir`" --proxy-server=`"$proxyUrl`" --proxy-bypass-list=`"localhost;127.0.0.1`" --host-resolver-rules=`"MAP * ~NOTFOUND , EXCLUDE 127.0.0.1 , EXCLUDE localhost`" --no-first-run"
+
+            $lnkBrowser = Join-Path $desktop "AI-Browser (VPN).lnk"
+            $sc1 = $ws.CreateShortcut($lnkBrowser)
+            $sc1.TargetPath   = $browserExe
+            $sc1.Arguments    = "$gptFlags `"https://chatgpt.com`""
+            $sc1.IconLocation = "$browserExe,0"
+            $sc1.Save()
+
+            $lnkApp = Join-Path $desktop "ChatGPT Web (VPN).lnk"
+            $sc2 = $ws.CreateShortcut($lnkApp)
+            $sc2.TargetPath   = $browserExe
+            $sc2.Arguments    = "$gptFlags --app=`"https://chatgpt.com`""
+            $sc2.IconLocation = "$browserExe,0"
+            $sc2.Save()
+
+            $createdShortcuts += @("AI-Browser (VPN)", "ChatGPT Web (VPN)")
+            Write-Host "  - AI-Browser (VPN).lnk  (full browser for billing/email/OAuth, profile AI-Browser)"
+            Write-Host "  - ChatGPT Web (VPN).lnk (clean standalone window, profile AI-Browser)"
+        }
+
+        if ($Mode -in @("claude", "both")) {
+            $claudeProfileDir = Join-Path $env:LOCALAPPDATA "Claude-Browser-VPN"
+            New-Item -ItemType Directory -Force $claudeProfileDir | Out-Null
+            $claudeFlags = "--user-data-dir=`"$claudeProfileDir`" --proxy-server=`"$proxyUrl`" --proxy-bypass-list=`"localhost;127.0.0.1`" --host-resolver-rules=`"MAP * ~NOTFOUND , EXCLUDE 127.0.0.1 , EXCLUDE localhost`" --no-first-run"
+
+            $lnkClaude = Join-Path $desktop "Claude Web (VPN).lnk"
+            $sc3 = $ws.CreateShortcut($lnkClaude)
+            $sc3.TargetPath   = $browserExe
+            $sc3.Arguments    = "$claudeFlags --app=`"https://claude.ai`""
+            $sc3.IconLocation = "$browserExe,0"
+            $sc3.Save()
+
+            $createdShortcuts += "Claude Web (VPN)"
+            Write-Host "  - Claude Web (VPN).lnk  (clean Claude window, profile Claude-Browser-VPN)"
+        }
     } else {
-        Write-Host "[WARN] No Chromium browser (Chrome/Edge/Yandex/Brave) found for AI-Browser shortcuts." -ForegroundColor Yellow
+        Write-Host "[WARN] No Chromium browser (Chrome/Edge/Yandex/Brave) found for VPN shortcuts." -ForegroundColor Yellow
     }
 }
 
+$shortcutsSummary = if ($createdShortcuts.Count -gt 0) { $createdShortcuts -join ", " } else { "none" }
 Write-Host "`n==================== DONE ====================" -ForegroundColor Green
-Write-Host "Happ         : Sing-box TUN + Per-App ONLY (ChatGPT.exe, Codex.exe, codex.exe)"
-Write-Host "Web Shortcuts: AI-Browser (VPN) + ChatGPT Web (VPN) -> strict proxy Kill Switch"
+Write-Host "Mode         : $Mode"
+Write-Host "Happ         : Sing-box TUN + Per-App ONLY ($perAppLabel)"
+Write-Host "Web Shortcuts: $shortcutsSummary -> strict proxy Kill Switch"
 Write-Host ""
 Write-Host "FINAL STEPS IN HAPP:" -ForegroundColor Yellow
 Write-Host "  1) Select 'Germany | AI' or 'USA | AI' (NOT Auto!) and Connect"
 Write-Host "  2) In Happ Settings -> Subscriptions: enable auto-connect on open (last server)"
-Write-Host "  3) For first ChatGPT Desktop login: copy login URL from browser into 'AI-Browser (VPN)'"
+if ($Mode -in @("chatgpt", "both")) {
+    Write-Host "  3) ChatGPT Desktop first login: copy login URL from browser into 'AI-Browser (VPN)'"
+}
+if ($Mode -in @("claude", "both")) {
+    Write-Host "  4) Claude Desktop first login: turn OFF Per-App Proxy for 2 min (full TUN) during OAuth, then turn it back ON"
+}
 pause
