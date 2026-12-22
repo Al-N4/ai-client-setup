@@ -1,6 +1,11 @@
-# Happ + ChatGPT VPN для macOS
+# Happ + ChatGPT / Claude VPN для macOS
 
 Скрипты для macOS-клиента: установка **Happ** (Sing-box TUN), ярлыки браузера со строгим SOCKS5 Kill Switch и аварийный сброс прокси.
+
+Поддерживается флаг `-m|--mode`:
+- `chatgpt` (по умолчанию) — `AI-Browser (VPN).app` + `ChatGPT Web (VPN).app` (профиль `~/.ai-browser-vpn`), проверка `ChatGPT.app`.
+- `claude` — `Claude Web (VPN).app` (профиль `~/.claude-browser-vpn`), проверка `Claude.app`.
+- `both` — всё сразу (три ярлыка и проверка обоих десктоп-приложений).
 
 ## Intel vs Apple Silicon
 
@@ -17,7 +22,14 @@ DMG Happ универсальный (~156 МБ): один и тот же фай�
 С ключом/ссылкой подписки (скрипт скопирует его в буфер обмена, чтобы вставить в Happ через `Cmd+V`):
 
 ```bash
+# ChatGPT (по умолчанию)
 curl -fL "https://storage.yandexcloud.net/happ-client-setup/mac/deploy-happ-mac.sh" -o /tmp/deploy-happ-mac.sh && bash /tmp/deploy-happ-mac.sh -s "КЛЮЧ_ИЛИ_ПОДПИСКА"
+
+# Только Claude
+curl -fL "https://storage.yandexcloud.net/happ-client-setup/mac/deploy-happ-mac.sh" -o /tmp/deploy-happ-mac.sh && bash /tmp/deploy-happ-mac.sh -m claude -s "КЛЮЧ_ИЛИ_ПОДПИСКА"
+
+# И ChatGPT, и Claude
+curl -fL "https://storage.yandexcloud.net/happ-client-setup/mac/deploy-happ-mac.sh" -o /tmp/deploy-happ-mac.sh && bash /tmp/deploy-happ-mac.sh -m both -s "КЛЮЧ_ИЛИ_ПОДПИСКА"
 ```
 
 Без ключа (добавишь подписку в Happ руками):
@@ -45,8 +57,11 @@ bash mac/deploy-happ-mac.sh -s "КЛЮЧ_ИЛИ_ПОДПИСКА"
 - если `/Applications/Happ.app` нет — скачивает универсальный DMG, монтирует его, копирует `Happ.app` в `/Applications/`, снимает quarantine и размонтирует DMG;
 - открывает Happ (`open -a Happ`), а переданный ключ кладёт в буфер обмена;
 - ищет Chromium-браузер (Chrome, Brave, Edge, Yandex, Arc, Chromium) в `/Applications` и `~/Applications`;
-- создаёт на Рабочем столе два запускаемых `.app`: `AI-Browser (VPN).app` и `ChatGPT Web (VPN).app`;
-- проверяет `ChatGPT.app` (только Apple Silicon + macOS 14+) и активность локальных портов Happ `127.0.0.1:10808` (SOCKS5) / `10809` (HTTP);
+- создаёт на Рабочем столе запускаемые `.app` согласно `-m`:
+  - `chatgpt`: `AI-Browser (VPN).app` и `ChatGPT Web (VPN).app` (профиль `~/.ai-browser-vpn`);
+  - `claude`: `Claude Web (VPN).app` (профиль `~/.claude-browser-vpn`);
+  - `both`: все три;
+- проверяет `ChatGPT.app` (macOS 14+) и/или `Claude.app` (`/Applications/Claude.app`) и активность локальных портов Happ `127.0.0.1:10808` (SOCKS5) / `10809` (HTTP);
 - в конце печатает итоговый статус и напоминание держать Happ включённым.
 
 Скрипт не нужно запускать целиком через `sudo` — пароль попросится только при необходимости (копирование в `/Applications` или изменения прокси в `fix-internet-mac.sh`).
@@ -56,34 +71,43 @@ bash mac/deploy-happ-mac.sh -s "КЛЮЧ_ИЛИ_ПОДПИСКА"
 1. **Подписка:** Happ → добавь подписку и вставь ключ/ссылку из буфера (`Cmd+V`).
 2. **TUN:** включи TUN-режим, провайдер **Sing-box**.
 3. **System Proxy:** **ВЫКЛ** (Happ не должен менять системный прокси macOS).
-4. **Per-App Proxy:** включи и добавь нужные приложения (ChatGPT, Codex); ярлыки браузера и так ходят только через локальный SOCKS5 Happ `127.0.0.1:10808`.
+4. **Per-App Proxy:** включи и добавь нужные приложения (`ChatGPT`, `Codex`, `Claude`); ярлыки браузера и так ходят только через локальный SOCKS5 Happ `127.0.0.1:10808`.
+   - **Важно для `Claude.app`:** на 2 минуты первого входа включи **ПОЛНЫЙ TUN (без Per-App Proxy)**, чтобы не спалить RU IP при OAuth. После успешного входа верни **Per-App Proxy** и оставь там `Claude.app`.
 5. **Страна:** выбери конкретную (например, `Germany | AI` или `USA | AI`), **НЕ `Auto`**.
 6. **Автоподключение:** включи автоподключение при запуске Happ (последний сервер / auto-connect).
 7. Нажми **Connect** и проверь в `AI-Browser (VPN).app`, что открывается `https://ipinfo.io` (должен быть IP выбранной страны).
 
-> Важно: `AI-Browser (VPN).app` и `ChatGPT Web (VPN).app` работают **только когда Happ подключён**. Если Happ выключен — страницы не откроются, это и есть Kill Switch (утечек в обход VPN нет).
+> Важно: `AI-Browser (VPN).app`, `ChatGPT Web (VPN).app` и `Claude Web (VPN).app` работают **только когда Happ подключён**. Если Happ выключен — страницы не откроются, это и есть Kill Switch (утечек в обход VPN нет).
 
 ## Ярлыки на Рабочем столе
 
-- **`AI-Browser (VPN).app`** — полный браузер с отдельным профилем `~/.ai-browser-vpn` (удобно для OAuth, почты, оплаты).
-- **`ChatGPT Web (VPN).app`** — то же самое в режиме отдельного окна (`--app="https://chatgpt.com"`).
+- **`AI-Browser (VPN).app`** — полный браузер с отдельным профилем `~/.ai-browser-vpn` (удобно для OAuth, почты, оплаты ChatGPT).
+- **`ChatGPT Web (VPN).app`** — окно ChatGPT с профилем `~/.ai-browser-vpn` (`--app="https://chatgpt.com"`).
+- **`Claude Web (VPN).app`** — окно Claude с отдельным профилем `~/.claude-browser-vpn` (`--app="https://claude.ai"`).
 
-Оба `.app` — это лёгкие бандлы (`Contents/Info.plist` + исполняемый `Contents/MacOS/...`), которые делают прямой `exec` бинарника браузера с флагами:
+Все `.app` — это лёгкие бандлы (`Contents/Info.plist` + исполняемый `Contents/MacOS/...`), которые делают прямой `exec` бинарника браузера с флагами:
 
 ```text
---user-data-dir="$HOME/.ai-browser-vpn"
+--user-data-dir="$HOME/.ai-browser-vpn"   # или "$HOME/.claude-browser-vpn" для Claude
 --proxy-server="socks5://127.0.0.1:10808"
 --host-resolver-rules="MAP * ~NOTFOUND , EXCLUDE 127.0.0.1, EXCLUDE localhost"
 --proxy-bypass-list="127.0.0.1;localhost;::1"
 --no-first-run
 ```
 
-## ChatGPT Desktop
+## Десктоп-приложения
+
+### ChatGPT Desktop
 
 - **Apple Silicon и Intel (`x86_64`) + macOS 14+:** проверяется `/Applications/ChatGPT.app`. Если его нет, скрипт пишет, как установить: скачать с официального сайта OpenAI (`https://openai.com/chatgpt/download/`) или `brew install --cask chatgpt`. Обязательно выбери **TUN** в Happ (или добавь ChatGPT в Per-App Proxy), чтобы приложение ходило через Happ.
   - При первом входе ChatGPT Desktop откроет браузер по умолчанию (без VPN). Скопируй OAuth-ссылку из его адресной строки и вставь её в **`AI-Browser (VPN).app`**.
   - **Важно для Intel:** OpenAI объявила конец поддержки ChatGPT Desktop на Intel (`x86_64`) **15 января 2027 года** (приложение не выключат, но без обновлений). Держи `ChatGPT Web (VPN).app` как запасной.
 - **macOS < 14:** официальный ChatGPT Desktop не поддерживается — пользуйся **`ChatGPT Web (VPN).app`**.
+
+### Claude Desktop
+
+- Проверяется `/Applications/Claude.app`. Если его нет: скачать с `https://claude.ai/download` или выполнить `brew install --cask claude`.
+- **Первый вход (OAuth):** на 2 минуты включи в Happ **полный TUN (без Per-App Proxy)**, чтобы не спалить RU IP при OAuth-переходе в браузер. После успешного входа верни **Per-App Proxy** и оставь там `Claude.app`.
 
 ## Если интернет сломался: откат
 

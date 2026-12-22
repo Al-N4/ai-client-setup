@@ -2,12 +2,17 @@
 #
 # deploy-happ-mac.sh — установка связки Happ (Sing-box TUN) + VPN-ярлыки браузера на macOS.
 #
-# Создаёт на Рабочем столе два запускаемых .app:
-#   - "AI-Browser (VPN).app"   — браузер с отдельным профилем ~/.ai-browser-vpn строго через SOCKS5 Happ
-#   - "ChatGPT Web (VPN).app"  — то же в режиме отдельного окна (--app=https://chatgpt.com)
+# Режимы (-m|--mode):
+#   chatgpt (по умолчанию):
+#     - "AI-Browser (VPN).app"   — браузер (профиль ~/.ai-browser-vpn) через SOCKS5 Happ
+#     - "ChatGPT Web (VPN).app"  — окно ChatGPT (--app=https://chatgpt.com)
+#   claude:
+#     - "Claude Web (VPN).app"   — окно Claude (профиль ~/.claude-browser-vpn, --app=https://claude.ai)
+#   both:
+#     - все три ярлыка выше
 #
 # Использование:
-#   bash deploy-happ-mac.sh [-s|--sub-url "КЛЮЧ_ИЛИ_ССЫЛКА"]
+#   bash deploy-happ-mac.sh [-s|--sub-url "КЛЮЧ_ИЛИ_ССЫЛКА"] [-m|--mode chatgpt|claude|both]
 #
 set -euo pipefail
 
@@ -17,11 +22,13 @@ MIN_DMG_BYTES=10485760
 HAPP_APP="/Applications/Happ.app"
 
 SUB_URL=""
+MODE="chatgpt"
 
 usage() {
   cat <<'EOF'
-Использование: bash deploy-happ-mac.sh [-s|--sub-url <URL_ИЛИ_КЛЮЧ>]
+Использование: bash deploy-happ-mac.sh [-s|--sub-url <URL_ИЛИ_КЛЮЧ>] [-m|--mode chatgpt|claude|both]
   -s, --sub-url  ссылка подписки или ключ Happ (будет скопирован в буфер обмена)
+  -m, --mode     что настраивать: chatgpt (по умолчанию), claude или both
   -h, --help     показать эту справку
 EOF
 }
@@ -46,6 +53,24 @@ while [ $# -gt 0 ]; do
       fi
       shift
       ;;
+    -m|--mode)
+      if [ $# -lt 2 ] || [ -z "${2:-}" ]; then
+        echo "[ERROR] Для $1 нужно указать режим: chatgpt, claude или both." >&2
+        usage
+        exit 2
+      fi
+      MODE="$2"
+      shift 2
+      ;;
+    --mode=*)
+      MODE="${1#--mode=}"
+      if [ -z "$MODE" ]; then
+        echo "[ERROR] Для --mode= нужно указать режим: chatgpt, claude или both." >&2
+        usage
+        exit 2
+      fi
+      shift
+      ;;
     -h|--help)
       usage
       exit 0
@@ -57,6 +82,15 @@ while [ $# -gt 0 ]; do
       ;;
   esac
 done
+
+case "$MODE" in
+  chatgpt|claude|both) ;;
+  *)
+    echo "[ERROR] Неверный режим '$MODE'. Допустимые значения: chatgpt, claude, both." >&2
+    usage
+    exit 2
+    ;;
+esac
 
 if [ -n "${BASH_SOURCE[0]:-}" ]; then
   SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -88,7 +122,8 @@ if [ "$IS_ROOT" -eq 1 ] && [ -n "${SUDO_USER:-}" ] && [ "${SUDO_USER:-}" != "roo
   fi
 fi
 DESKTOP="$REAL_HOME/Desktop"
-PROFILE_DIR="$REAL_HOME/.ai-browser-vpn"
+CHATGPT_PROFILE_DIR="$REAL_HOME/.ai-browser-vpn"
+CLAUDE_PROFILE_DIR="$REAL_HOME/.claude-browser-vpn"
 
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/happ-mac-setup.XXXXXX")"
 MOUNT_DIR=""
@@ -197,6 +232,7 @@ install_happ_from_dmg() {
 }
 
 echo "=== Happ + VPN-ярлыки для macOS ==="
+echo "Режим       : $MODE"
 echo "Архитектура : $ARCH"
 echo "macOS       : $MACOS_VER"
 case "$ARCH" in
@@ -259,8 +295,33 @@ cat <<'EOF'
   1) Подписка: добавь подписку в Happ и вставь ключ/ссылку из буфера (Cmd+V).
   2) Режим туннеля: включи TUN (Sing-box).
   3) System Proxy: ВЫКЛ (Happ не должен менять системный прокси macOS).
+EOF
+case "$MODE" in
+  chatgpt)
+    cat <<'EOF'
   4) Per-App Proxy: включи и добавь нужные приложения (ChatGPT, Codex);
      ярлыки браузера работают через локальный SOCKS5 Happ 127.0.0.1:10808.
+EOF
+    ;;
+  claude)
+    cat <<'EOF'
+  4) Per-App Proxy: для Claude.app на 2 минуты первого входа включи ПОЛНЫЙ TUN
+     (без Per-App Proxy), чтобы не спалить RU IP при OAuth, потом верни
+     Per-App Proxy и оставь там Claude.app.
+     Ярлык браузера работает через локальный SOCKS5 Happ 127.0.0.1:10808.
+EOF
+    ;;
+  both)
+    cat <<'EOF'
+  4) Per-App Proxy: включи и добавь нужные приложения (ChatGPT, Codex, Claude);
+     ярлыки браузера работают через локальный SOCKS5 Happ 127.0.0.1:10808.
+     [ВАЖНО для Claude.app]: на 2 минуты первого входа включи ПОЛНЫЙ TUN
+     (без Per-App Proxy), чтобы не спалить RU IP при OAuth, потом верни
+     Per-App Proxy и оставь там Claude.app.
+EOF
+    ;;
+esac
+cat <<'EOF'
   5) Сервер: выбери конкретную страну (например, Germany | AI или USA | AI), НЕ Auto.
   6) Включи автоподключение при запуске Happ (последний сервер / auto-connect).
 EOF
@@ -296,7 +357,9 @@ create_vpn_app() {
   local app_name="$1"
   local exec_name="$2"
   local bundle_id="$3"
-  local mode="$4"   # browser | web
+  local profile_subdir="$4"
+  local target_url="$5"
+  local is_app_mode="$6"   # 0 | 1
   local app_path="$DESKTOP/$app_name.app"
   local macos_dir="$app_path/Contents/MacOS"
   local launcher="$macos_dir/$exec_name"
@@ -340,12 +403,12 @@ EOF
     printf '%s\n' '#!/bin/bash'
     printf '%s\n' '# Создано deploy-happ-mac.sh: прямой exec браузера со строгим SOCKS5 Kill Switch.'
     printf 'BROWSER=%s\n' "$BROWSER_Q"
+    printf 'PROFILE_DIR="$HOME/%s"\n' "$profile_subdir"
     cat <<'EOF'
 if [ ! -x "$BROWSER" ]; then
   osascript -e 'display alert "VPN-ярлык" message "Браузер не найден. Перезапустите deploy-happ-mac.sh, чтобы пересоздать ярлыки."' >/dev/null 2>&1 || true
   exit 1
 fi
-PROFILE_DIR="$HOME/.ai-browser-vpn"
 mkdir -p "$PROFILE_DIR" 2>/dev/null || true
 exec "$BROWSER" \
   --user-data-dir="$PROFILE_DIR" \
@@ -354,10 +417,10 @@ exec "$BROWSER" \
   --proxy-bypass-list="127.0.0.1;localhost;::1" \
   --no-first-run \
 EOF
-    if [ "$mode" = "web" ]; then
-      printf '%s\n' '  --app="https://chatgpt.com"'
+    if [ "$is_app_mode" = "1" ]; then
+      printf '  --app="%s"\n' "$target_url"
     else
-      printf '%s\n' '  "https://chatgpt.com"'
+      printf '  "%s"\n' "$target_url"
     fi
   } > "$launcher"
 
@@ -375,40 +438,73 @@ EOF
 echo
 echo "=== [4/5] VPN-ярлыки на Рабочем столе ==="
 mkdir -p "$DESKTOP"
+CREATED_APPS=""
+PROFILES_INFO=""
 if [ -n "$BROWSER" ]; then
   BROWSER_Q="$(printf '%q' "$BROWSER")"
-  create_vpn_app "AI-Browser (VPN)" "AI-Browser" "local.ai-browser-vpn" "browser"
-  create_vpn_app "ChatGPT Web (VPN)" "ChatGPT-Web" "local.chatgpt-web-vpn" "web"
   echo "Созданы:"
-  echo "  $DESKTOP/AI-Browser (VPN).app   — полный браузер (профиль ~/.ai-browser-vpn)"
-  echo "  $DESKTOP/ChatGPT Web (VPN).app  — окно ChatGPT (--app=https://chatgpt.com)"
-  echo "Оба ярлыка используют строгий SOCKS5 Kill Switch: socks5://127.0.0.1:10808."
+  if [ "$MODE" = "chatgpt" ] || [ "$MODE" = "both" ]; then
+    create_vpn_app "AI-Browser (VPN)" "AI-Browser" "local.ai-browser-vpn" ".ai-browser-vpn" "https://chatgpt.com" "0"
+    create_vpn_app "ChatGPT Web (VPN)" "ChatGPT-Web" "local.chatgpt-web-vpn" ".ai-browser-vpn" "https://chatgpt.com" "1"
+    echo "  $DESKTOP/AI-Browser (VPN).app   — полный браузер (профиль ~/.ai-browser-vpn)"
+    echo "  $DESKTOP/ChatGPT Web (VPN).app  — окно ChatGPT (--app=https://chatgpt.com)"
+    CREATED_APPS="AI-Browser (VPN).app, ChatGPT Web (VPN).app"
+    PROFILES_INFO="$CHATGPT_PROFILE_DIR"
+  fi
+  if [ "$MODE" = "claude" ] || [ "$MODE" = "both" ]; then
+    create_vpn_app "Claude Web (VPN)" "Claude-Web" "local.claude-web-vpn" ".claude-browser-vpn" "https://claude.ai" "1"
+    echo "  $DESKTOP/Claude Web (VPN).app   — окно Claude (профиль ~/.claude-browser-vpn, --app=https://claude.ai)"
+    if [ -n "$CREATED_APPS" ]; then
+      CREATED_APPS="$CREATED_APPS, Claude Web (VPN).app"
+      PROFILES_INFO="$PROFILES_INFO, $CLAUDE_PROFILE_DIR"
+    else
+      CREATED_APPS="Claude Web (VPN).app"
+      PROFILES_INFO="$CLAUDE_PROFILE_DIR"
+    fi
+  fi
+  echo "Все созданные ярлыки используют строгий SOCKS5 Kill Switch: socks5://127.0.0.1:10808."
 else
   echo "[WARN] Ярлыки не созданы — нет Chromium-браузера."
 fi
 
 echo
-echo "=== [5/5] ChatGPT Desktop и проверка портов Happ ==="
-if [ "$MACOS_MAJOR" -ge 14 ]; then
-  if [ -d "/Applications/ChatGPT.app" ] || [ -d "$REAL_HOME/Applications/ChatGPT.app" ]; then
-    echo "ChatGPT Desktop найден ($ARCH, macOS $MACOS_VER)."
-    echo "  Важно: при первом входе ChatGPT Desktop откроет браузер по умолчанию (без VPN)."
-    echo "  Скопируй OAuth-ссылку из его адресной строки и открой её в 'AI-Browser (VPN).app'."
+echo "=== [5/5] Десктоп-приложения и проверка портов Happ ==="
+if [ "$MODE" = "chatgpt" ] || [ "$MODE" = "both" ]; then
+  if [ "$MACOS_MAJOR" -ge 14 ]; then
+    if [ -d "/Applications/ChatGPT.app" ] || [ -d "$REAL_HOME/Applications/ChatGPT.app" ]; then
+      echo "ChatGPT Desktop найден ($ARCH, macOS $MACOS_VER)."
+      echo "  Важно: при первом входе ChatGPT Desktop откроет браузер по умолчанию (без VPN)."
+      echo "  Скопируй OAuth-ссылку из его адресной строки и открой её в 'AI-Browser (VPN).app'."
+    else
+      echo "ChatGPT Desktop (/Applications/ChatGPT.app) не установлен."
+      echo "  Официальная установка для macOS >= 14 ($ARCH):"
+      echo "    - скачать с официального сайта OpenAI: https://openai.com/chatgpt/download/"
+      echo "    - или через Homebrew: brew install --cask chatgpt"
+      echo "  После установки: первый вход откроет браузер по умолчанию — скопируй OAuth-ссылку"
+      echo "  из адресной строки и вставь её в 'AI-Browser (VPN).app'."
+    fi
+    if [ "$ARCH" = "x86_64" ]; then
+      echo "  [ВАЖНО для Intel] OpenAI объявила конец поддержки ChatGPT Desktop на Intel (x86_64) — 15.01.2027."
+      echo "  После этой даты приложение продолжит работать без обновлений; держи 'ChatGPT Web (VPN).app' как запасной."
+    fi
   else
-    echo "ChatGPT Desktop (/Applications/ChatGPT.app) не установлен."
-    echo "  Официальная установка для macOS >= 14 ($ARCH):"
-    echo "    - скачать с официального сайта OpenAI: https://openai.com/chatgpt/download/"
-    echo "    - или через Homebrew: brew install --cask chatgpt"
-    echo "  После установки: первый вход откроет браузер по умолчанию — скопируй OAuth-ссылку"
-    echo "  из адресной строки и вставь её в 'AI-Browser (VPN).app'."
+    echo "ChatGPT Desktop не поддерживается на macOS $MACOS_VER (нужна macOS 14 Sonoma или новее)."
+    echo "  Используй 'ChatGPT Web (VPN).app' — окно ChatGPT через защищённый SOCKS5 Happ."
   fi
-  if [ "$ARCH" = "x86_64" ]; then
-    echo "  [ВАЖНО для Intel] OpenAI объявила конец поддержки ChatGPT Desktop на Intel (x86_64) — 15.01.2027."
-    echo "  После этой даты приложение продолжит работать без обновлений; держи 'ChatGPT Web (VPN).app' как запасной."
+fi
+
+if [ "$MODE" = "claude" ] || [ "$MODE" = "both" ]; then
+  if [ -d "/Applications/Claude.app" ] || [ -d "$REAL_HOME/Applications/Claude.app" ]; then
+    echo "Claude Desktop найден (/Applications/Claude.app)."
+  else
+    echo "Claude Desktop (/Applications/Claude.app) не установлен."
+    echo "  Официальная установка:"
+    echo "    - скачать с сайта Anthropic: https://claude.ai/download"
+    echo "    - или через Homebrew: brew install --cask claude"
   fi
-else
-  echo "ChatGPT Desktop не поддерживается на macOS $MACOS_VER (нужна macOS 14 Sonoma или новее)."
-  echo "  Используй 'ChatGPT Web (VPN).app' — окно ChatGPT через защищённый SOCKS5 Happ."
+  echo "  [ВАЖНО для Claude.app] На 2 минуты первого входа включи в Happ ПОЛНЫЙ TUN"
+  echo "  (без Per-App Proxy), чтобы не спалить RU IP при OAuth."
+  echo "  После входа верни Per-App Proxy и оставь там Claude.app."
 fi
 
 SOCKS_UP=0
@@ -422,6 +518,7 @@ fi
 
 echo
 echo "==================== ИТОГ ===================="
+echo "Режим         : $MODE"
 if [ -d "$HAPP_APP" ]; then
   echo "Happ          : установлен ($HAPP_APP)"
 else
@@ -429,8 +526,8 @@ else
 fi
 if [ -n "$BROWSER" ]; then
   echo "Браузер       : $BROWSER"
-  echo "Ярлыки        : AI-Browser (VPN).app, ChatGPT Web (VPN).app (на Рабочем столе)"
-  echo "Профиль       : $PROFILE_DIR"
+  echo "Ярлыки        : $CREATED_APPS (на Рабочем столе)"
+  echo "Профили       : $PROFILES_INFO"
 else
   echo "Ярлыки        : не созданы (не найден Chromium-браузер)"
 fi
@@ -449,7 +546,7 @@ if [ "$SOCKS_UP" -eq 1 ]; then
   echo "Прокси Happ активен — VPN-ярлыки готовы к работе."
 else
   echo "[!] Порты Happ пока не активны: открой Happ, выбери страну (НЕ Auto) и нажми Connect."
-  echo "    Ярлыки 'AI-Browser (VPN).app' и 'ChatGPT Web (VPN).app' работают ТОЛЬКО когда Happ подключён."
+  echo "    Созданные ярлыки ($CREATED_APPS) работают ТОЛЬКО когда Happ подключён."
 fi
 echo "Напоминание: держи Happ включённым (конкретная страна, НЕ Auto + автоподключение)."
 echo "Если интернет или прокси сломались — запусти fix-internet-mac.sh."
